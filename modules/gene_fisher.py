@@ -5,38 +5,76 @@ from scipy.special import gammaincc
 from .bh_adjust import bh_adjust
 
 
-def fisher_combine(p, scale_factor=1.0):
+def rep_covariance(T_ctrl):
     """
-    Combine p-values with Fisher's method, optionally scaled for dependency.
+    Covariance between replicates of -2 ln p, estimated on control gRNAs.
 
-    chi = -2 * sum(log p) * scale_factor, df = 2 * n * scale_factor, and the
-    combined p is the chi-square upper tail, gammaincc(df / 2, chi / 2).
+    Under the null each -2 ln p has mean 2 and variance 4. When replicates share
+    a baseline (or a gRNA behaves alike in every library) a gRNA's p-values in
+    different replicates are correlated; this measures that on the controls,
+    which have no true effect, separately for the depletion and enrichment
+    p-values. Negative covariances are set to 0 (no credit for anti-correlation).
+
+    Parameters
+    ----------
+    T_ctrl : pandas.DataFrame
+        Control gRNAs with dep_p(_<rep>) and enr_p(_<rep>) columns.
+
+    Returns
+    -------
+    dict
+        {'dep': DataFrame, 'enr': DataFrame}, each n_rep x n_rep, indexed by
+        replicate suffix ('' or '_<rep>').
+    """
+    sfx = _rep_suffixes(T_ctrl)
+    out = {}
+    for side in ('dep', 'enr'):
+        x = -2 * np.log(T_ctrl[[f'{side}_p{s}' for s in sfx]].astype(float))
+        x.columns = sfx
+        out[side] = x.cov().clip(lower=0)
+    return out
+
+
+def brown_combine(P, cov=None):
+    """
+    Fisher's method on a gRNA x replicate block of p-values, with Brown's
+    correction for correlation between replicates of the same gRNA.
+
+    X = -2 sum(ln p) has mean E = 2k for k p-values. Its variance is 4k plus
+    twice the covariance of every pair of p-values from the same gRNA (row);
+    gRNAs are taken as independent. X / c is compared with chi-square on f
+    degrees of freedom, c = Var / (2E), f = 2E^2 / Var (Brown 1975). With no
+    covariance (cov None, or one replicate) this is plain Fisher: c = 1, f = 2k.
     p-values of exactly 0 are set to machine epsilon; NaN values are ignored.
 
     Parameters
     ----------
-    p : array-like
-        p-values to combine (e.g. one gene's gRNAs), each running 0 to 1
-        under the null.
-    scale_factor : float, optional
-        Down-weights the evidence when the p-values are dependent; 1 is
-        plain Fisher (the default: control pseudo-genes are calibrated with it).
+    P : array-like
+        (n_gRNA, n_rep) p-values; a 1-D array is one gRNA's replicates.
+    cov : array-like, optional
+        (n_rep, n_rep) covariance of -2 ln p between replicates, from
+        rep_covariance; only off-diagonal entries are used.
 
     Returns
     -------
-    chi_stat : float
-        Scaled chi-square statistic (NaN if no finite p-values).
-    combined_p : float
+    float
         Combined p-value (NaN if no finite p-values).
     """
-    p = np.asarray(p, dtype=float).ravel()
-    p = p[np.isfinite(p)]
-    if p.size == 0:
-        return np.nan, np.nan
-    p = np.where(p == 0, np.finfo(float).eps, p)
-    chi_stat = -2 * np.sum(np.log(p)) * scale_factor
-    df = 2 * p.size * scale_factor
-    return chi_stat, gammaincc(df / 2, chi_stat / 2)
+    P = np.atleast_2d(np.asarray(P, dtype=float))
+    ok = np.isfinite(P)
+    k = ok.sum()
+    if k == 0:
+        return np.nan
+    X = -2 * np.sum(np.log(np.where(P[ok] == 0, np.finfo(float).eps, P[ok])))
+    var = 4.0 * k
+    if cov is not None and P.shape[1] > 1:
+        C = np.asarray(cov, dtype=float).copy()
+        np.fill_diagonal(C, 0)
+        m = ok.astype(float)
+        var += np.einsum('ir,rs,is->', m, C, m)      # = 2 x sum over pairs r < s
+    E = 2.0 * k
+    c, f = var / (2 * E), 2 * E ** 2 / var
+    return gammaincc(f / 2, X / (2 * c))
 
 
 def _rep_suffixes(T_vert):
@@ -47,7 +85,12 @@ def _rep_suffixes(T_vert):
     return sfx
 
 
-def _per_gene(T_vert, nl_cols, sfx, scale_factor):
+def _sub_cov(rep_cov, side, sfx):
+    """The replicates-in-sfx block of rep_cov[side], or None."""
+    return None if rep_cov is None else rep_cov[side].loc[sfx, sfx].to_numpy()
+
+
+def _per_gene(T_vert, nl_cols, sfx, rep_cov):
     """
     Median normalised LFC and directional Fisher p per gene over the replicates in sfx.
 
@@ -58,12 +101,13 @@ def _per_gene(T_vert, nl_cols, sfx, scale_factor):
     """
     dep_cols = [f'dep_p{s}' for s in sfx]
     enr_cols = [f'enr_p{s}' for s in sfx]
+    cov_dep, cov_enr = _sub_cov(rep_cov, 'dep', sfx), _sub_cov(rep_cov, 'enr', sfx)
     rows = []
     for gene, g in T_vert.groupby('gene', sort=True):
         nl = g[nl_cols].to_numpy(dtype=float).ravel()
-        dep = g[dep_cols].to_numpy(dtype=float).ravel()
-        _, fp_dep = fisher_combine(dep, scale_factor)
-        _, fp_enr = fisher_combine(g[enr_cols].to_numpy(dtype=float).ravel(), scale_factor)
+        dep = g[dep_cols].to_numpy(dtype=float)
+        fp_dep = brown_combine(dep, cov_dep)
+        fp_enr = brown_combine(g[enr_cols].to_numpy(dtype=float), cov_enr)
         rows.append({'gene': gene,
                      'normalised_lfc': np.nanmedian(nl) if np.isfinite(nl).any() else np.nan,
                      'fisher_p': min(1.0, 2 * min(fp_dep, fp_enr)),
@@ -74,21 +118,22 @@ def _per_gene(T_vert, nl_cols, sfx, scale_factor):
     return pd.DataFrame(rows)
 
 
-def grna_fisher(T_vert, scale_factor=1.0):
+def grna_fisher(T_vert, rep_cov=None):
     """
     Per-gRNA directional Fisher test over its replicates, BH-corrected across gRNAs.
 
     The same test as for genes, with one gRNA's replicates in place of a gene's
     gRNAs: Fisher's method on the gRNA's depletion p-values and, separately, on
-    its enrichment p-values; p = twice the smaller, capped at 1. With one
-    replicate this is that replicate's two-sided p.
+    its enrichment p-values, with Brown's correction for replicate correlation;
+    p = twice the smaller, capped at 1. With one replicate this is that
+    replicate's two-sided p.
 
     Parameters
     ----------
     T_vert : pandas.DataFrame
         Per-gRNA table with dep_p(_<rep>) and enr_p(_<rep>) columns, targets only.
-    scale_factor : float
-        Passed to fisher_combine.
+    rep_cov : dict, optional
+        From rep_covariance; None = replicates independent (plain Fisher).
 
     Returns
     -------
@@ -98,21 +143,24 @@ def grna_fisher(T_vert, scale_factor=1.0):
     sfx = _rep_suffixes(T_vert)
     dep = T_vert[[f'dep_p{s}' for s in sfx]].to_numpy(dtype=float)
     enr = T_vert[[f'enr_p{s}' for s in sfx]].to_numpy(dtype=float)
-    p_dep = np.array([fisher_combine(r, scale_factor)[1] for r in dep])
-    p_enr = np.array([fisher_combine(r, scale_factor)[1] for r in enr])
+    cov_dep, cov_enr = _sub_cov(rep_cov, 'dep', sfx), _sub_cov(rep_cov, 'enr', sfx)
+    p_dep = np.array([brown_combine(r, cov_dep) for r in dep])
+    p_enr = np.array([brown_combine(r, cov_enr) for r in enr])
     p = np.minimum(1.0, 2 * np.minimum(p_dep, p_enr))
     return pd.DataFrame({'p': p,
                          'direction': np.where(p_dep <= p_enr, 'depleted', 'enriched'),
                          'q': bh_adjust(p)}, index=T_vert.index)
 
 
-def gene_fisher(T_vert, norm_method="pooled", scale_factor=1.0):
+def gene_fisher(T_vert, norm_method="pooled", rep_cov=None):
     """
     Gene-level normalised LFC and directional Fisher p-values, BH-corrected across genes.
 
     For each gene, Fisher's method is run separately on the depletion and the
     enrichment p-values of its gRNAs; the gene p is twice the smaller of the
-    two (capped at 1) and 'direction' records which one it was.
+    two (capped at 1) and 'direction' records which one it was. Correlation
+    between replicates of the same gRNA is accounted for with Brown's method
+    (rep_cov, estimated on the controls); gRNAs are taken as independent.
 
     'pooled' : per gene, the median normalised LFC over all guide x replicate
                values, and the directional Fisher test over all their gRNA
@@ -134,8 +182,8 @@ def gene_fisher(T_vert, norm_method="pooled", scale_factor=1.0):
         targets only; dep_p / enr_p = raw empirical one-sided gRNA p-values.
     norm_method : {'pooled', 'sample'}
         Aggregation mode, as above.
-    scale_factor : float
-        Passed to fisher_combine.
+    rep_cov : dict, optional
+        From rep_covariance; None = replicates independent (plain Fisher).
 
     Returns
     -------
@@ -151,7 +199,7 @@ def gene_fisher(T_vert, norm_method="pooled", scale_factor=1.0):
             'fisher_p_dep', 'fisher_p_enr']
 
     if norm_method == "pooled":
-        out = _per_gene(T_vert, [f'normalised_lfc{s}' for s in sfx], sfx, scale_factor)
+        out = _per_gene(T_vert, [f'normalised_lfc{s}' for s in sfx], sfx, rep_cov)
         out['q'] = bh_adjust(out['fisher_p'])
         return out[cols]
 
@@ -160,7 +208,7 @@ def gene_fisher(T_vert, norm_method="pooled", scale_factor=1.0):
 
     per_rep = []
     for s in sfx:
-        r = _per_gene(T_vert, [f'normalised_lfc{s}'], [s], scale_factor)
+        r = _per_gene(T_vert, [f'normalised_lfc{s}'], [s], rep_cov)
         r[f'q{s}'] = bh_adjust(r['fisher_p'])
         per_rep.append(r.rename(columns={'normalised_lfc': f'normalised_lfc{s}',
                                          'fisher_p': f'fisher_p{s}',
@@ -170,7 +218,7 @@ def gene_fisher(T_vert, norm_method="pooled", scale_factor=1.0):
     wide = pd.concat(per_rep, axis=1)
 
     # final result: Fisher once over all raw gRNA p-values of the gene, every sample
-    out = _per_gene(T_vert, [f'normalised_lfc{s}' for s in sfx], sfx, scale_factor)
+    out = _per_gene(T_vert, [f'normalised_lfc{s}' for s in sfx], sfx, rep_cov)
     out['normalised_lfc'] = wide[[f'normalised_lfc{s}' for s in sfx]].median(axis=1).reindex(out['gene']).to_numpy()
     out['q'] = bh_adjust(out['fisher_p'])
     out = out[cols]

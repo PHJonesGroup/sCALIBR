@@ -13,7 +13,7 @@ from modules import norm_table_individ, plot_mean_median
 from modules import separate_target_control, lfc_table, qc_metrics
 from modules import CTR_stats
 from modules import p_control_target_implement
-from modules import computeZ, make_tables_Z, plot_histograms
+from modules import computeZ, make_tables_Z, plot_histograms, gene_fisher
 from modules import volcano_gRNA_gene_hits, volcano_gRNA_gene_hits_interactive
 
 try:
@@ -51,6 +51,22 @@ def load_config(path):
         except yaml.YAMLError as e:
             sys.exit(f"Config error: could not parse {path}\n{e}")
 
+def check_counts(T, contrasts, path):
+    """Stop with a clear message if the count file does not follow the expected layout."""
+    counts = T.columns[3:]
+    text = [c for c in counts if not pd.api.types.is_numeric_dtype(T[c])]
+    if text:
+        sys.exit(f"Input error: {path} must have sgRNA, gene, gene_type as its first three "
+                 f"columns, then only count columns; non-numeric count column(s): {text}. "
+                 f"Third column is '{T.columns[2]}'.")
+    na = T[counts].isna().sum()
+    if na.any():
+        sys.exit(f"Input error: {path} has missing counts in "
+                 f"{na[na > 0].to_dict()} (gRNAs per column); remove those gRNAs or fill with 0.")
+    unknown = sorted({s for c in contrasts for s in c["baseline"] + c["treatment"]} - set(counts))
+    if unknown:
+        sys.exit(f"Config error: contrast sample(s) not found in {path}: {unknown}")
+
 def main():
     args = parse_args()
     config = load_config(args.config)
@@ -76,7 +92,9 @@ def main():
     control_label = " + ".join(control_type)    # used in plot titles, file names, stats
     step = config["step"]       # histogram range (st, en) is set per contrast from the LFCs
     thr_lfchz = config["thr_lfchz"]
-    fisher_scale_factor = config.get("fisher_scale_factor", 1.0)   # gene-level Fisher's method
+    if "fisher_scale_factor" in config:
+        sys.exit("Config error: fisher_scale_factor has been removed; replicate correlation is "
+                 "now estimated from the controls (Brown's method). Delete it from the config.")
     positive_type = config.get("positive_control_type")   # e.g. essential genes, for QC only
     min_baseline_count = config.get("min_baseline_count") or 0   # 0 / missing = no filter
     if not isinstance(min_baseline_count, (int, float)) or min_baseline_count < 0:
@@ -107,10 +125,12 @@ def main():
                                           if norm_method == "sample" else ""))
     log.field("gRNA-level test", "median normalised LFC; the same directional Fisher test over "
               "the gRNA's replicates, BH across target gRNAs")
-    log.field("fisher_scale_factor", fisher_scale_factor)
+    log.field("Replicate correlation", "Brown's method: covariance of -2 ln p between "
+              "replicates estimated on the controls, per contrast (see Contrasts)")
 
     # ============================ MODULE 1 ============================
     T_vert = pd.read_csv(input_counts)
+    check_counts(T_vert, config["contrasts"], input_counts)
     log.input_file(input_counts, T_vert)
     gene_names = T_vert.iloc[:, 1]  # second column (gene names)
 
@@ -153,11 +173,8 @@ def main():
             log.stop(f"Contrast {name}: baseline must have one sample per treatment "
                      f"replicate, or a single sample shared by all of them")
         if len(baseline) == 1 and len(cond1) > 1:
-            msg = (f"{name}: WARNING one baseline ({baseline[0]}) shared by {len(cond1)} "
-                   f"treatment replicates: their LFCs share its counting noise, so p-values "
-                   f"combined across replicates are anti-conservative")
-            log.write(msg)
-            print(msg)
+            log.write(f"{name}: one baseline ({baseline[0]}) shared by {len(cond1)} treatment "
+                      f"replicates; their correlation is taken into account (Brown's method)")
 
         c_outdir = output_dir / name
         c_outdir.mkdir(parents=True, exist_ok=True)
@@ -248,9 +265,20 @@ def main():
         # Get recalibrated p/q values for gRNAs
         T_vert_q = p_control_target_implement.p_control_target_implement(T_target, T_control, bin_edges, p_cont)
 
+        # replicate correlation of the controls' p-values (Brown's method in the tests)
+        gt_q = T_vert_q['gene_type'].astype(str).str.strip()
+        rep_cov = gene_fisher.rep_covariance(T_vert_q[gt_q.isin(control_type)])
+        n_rep = len(rep_cov['dep'])
+        if n_rep > 1:
+            off = ~np.eye(n_rep, dtype=bool)
+            r_dep = (rep_cov['dep'] / 4).to_numpy()[off].mean()   # var of -2 ln p = 4
+            r_enr = (rep_cov['enr'] / 4).to_numpy()[off].mean()
+            log.write(f"{name}: replicate correlation of control p-values (Brown's method): "
+                      f"depletion {r_dep:.2f}, enrichment {r_enr:.2f}")
+
         # keep targets only: controls were needed to calibrate Q / Z, not for
         # the target histogram, target table or volcano plots
-        is_target = T_vert_q['gene_type'].astype(str).str.strip() == target_type
+        is_target = gt_q == target_type
         T_vert_q = T_vert_q[is_target].reset_index(drop=True)
 
         # Compute Z LFC for targets only
@@ -272,10 +300,10 @@ def main():
         # -------------------- 2.5 --------------------
         # Find extreme sets (enriched/ depleted) and volcano for gRNA and gene
         T_gRNA, T_gene = volcano_gRNA_gene_hits.volcano_gRNA_gene_hits(
-            significance_threshold, thr_lfchz, thr_lfcdz, T_t, name, c_outdir, norm_method, fisher_scale_factor)
+            significance_threshold, thr_lfchz, thr_lfcdz, T_t, name, c_outdir, norm_method, rep_cov)
 
         volcano_gRNA_gene_hits_interactive.volcano_gRNA_gene_hits_interactive(
-            significance_threshold, thr_lfchz, thr_lfcdz, T_t, name, c_outdir, norm_method, fisher_scale_factor)
+            significance_threshold, thr_lfchz, thr_lfcdz, T_t, name, c_outdir, norm_method, rep_cov)
 
         T_gRNA.to_csv(os.path.join(c_outdir, f"volcano_{name}_grna.csv"), index=False)
         T_gene.to_csv(os.path.join(c_outdir, f"volcano_{name}_gene.csv"), index=False)

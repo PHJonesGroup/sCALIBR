@@ -8,7 +8,7 @@ from .collapse_table import collapse_table
 
 def volcano_gRNA_gene_hits_interactive(
     significance_threshold, thr_lfchz, thr_lfcdz,
-    T_vert, plot_name, output_dir, norm_method="pooled", fisher_scale_factor=1.0
+    T_vert, plot_name, output_dir, norm_method="pooled", rep_cov=None
 ):
     """
     Draw interactive per-gRNA and per-gene Z volcano plots and write them as HTML.
@@ -33,8 +33,9 @@ def volcano_gRNA_gene_hits_interactive(
         Directory where the HTML figure is saved.
     norm_method : {'pooled', 'sample'}, optional
         Gene-level aggregation mode, passed to gene_fisher.
-    fisher_scale_factor : float, optional
-        Scale factor for Fisher's method, passed to gene_fisher.
+    rep_cov : dict, optional
+        Replicate covariance of -2 ln p from the controls (gene_fisher.rep_covariance),
+        passed to grna_fisher / gene_fisher for Brown's correction.
 
     Returns
     -------
@@ -44,7 +45,7 @@ def volcano_gRNA_gene_hits_interactive(
     genes = T_vert['gene']
 
     scoreZ = collapse_table(T_vert, prefix="normalised_lfc", exact="normalised_lfc")
-    qval   = grna_fisher(T_vert, fisher_scale_factor)['q']
+    qval   = grna_fisher(T_vert, rep_cov)['q']
 
     fig = make_subplots(rows=1, cols=2, subplot_titles=(
         "Volcano per gRNA",
@@ -78,7 +79,7 @@ def volcano_gRNA_gene_hits_interactive(
     add_volcano(T_gRNA, T_hs, T_ds, row=1, col=1, label="gRNA", show_legend=True)
 
     # --- per-gene aggregation ---
-    T_gene = gene_fisher(T_vert, norm_method, fisher_scale_factor)
+    T_gene = gene_fisher(T_vert, norm_method, rep_cov)
 
     if not T_gene.empty:
         # --- Right: per-gene Z ---

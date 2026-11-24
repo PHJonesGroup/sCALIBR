@@ -13,7 +13,7 @@ from .collapse_table import collapse_table
 
 def volcano_gRNA_gene_hits(significance_threshold, thr_lfchz, thr_lfcdz,
                            T_vert, plot_name, output_dir,
-                           norm_method="pooled", fisher_scale_factor=1.0):
+                           norm_method="pooled", rep_cov=None):
     """
     Draw per-gRNA and per-gene Z volcano plots side by side and return their tables.
 
@@ -40,8 +40,9 @@ def volcano_gRNA_gene_hits(significance_threshold, thr_lfchz, thr_lfcdz,
         Directory where the figure is saved.
     norm_method : {'pooled', 'sample'}, optional
         Gene-level aggregation mode, passed to gene_fisher.
-    fisher_scale_factor : float, optional
-        Scale factor for Fisher's method, passed to gene_fisher.
+    rep_cov : dict, optional
+        Replicate covariance of -2 ln p from the controls (gene_fisher.rep_covariance),
+        passed to grna_fisher / gene_fisher for Brown's correction.
 
     Returns
     -------
@@ -58,10 +59,10 @@ def volcano_gRNA_gene_hits(significance_threshold, thr_lfchz, thr_lfcdz,
 
     # one normalised LFC per gRNA (replicate median) and one test over its replicates
     scoreZ = collapse_table(T_vert, prefix="normalised_lfc", exact="normalised_lfc")
-    T_test = grna_fisher(T_vert, fisher_scale_factor)
+    T_test = grna_fisher(T_vert, rep_cov)
 
     # --- per-gene aggregation ---
-    T_gene = gene_fisher(T_vert, norm_method, fisher_scale_factor)
+    T_gene = gene_fisher(T_vert, norm_method, rep_cov)
 
     # final volcano (all samples)
     T_gRNA = _volcano_figure(significance_threshold, thr_lfchz, thr_lfcdz,
