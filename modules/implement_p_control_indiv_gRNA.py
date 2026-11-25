@@ -11,7 +11,7 @@ def implement_p_control_indiv_gRNA(T_gRNA_LFC, binn, p_cont):
     T_gRNA_LFC : pandas.DataFrame
         Target gRNA LFC table: [gRNA, gene, gene_type, lfc(_<rep>)...].
     binn : array-like
-        Histogram bin edges.
+        Left edges of the histogram bins (from make_histo_LFC).
     p_cont : array-like
         Per-bin control p-curves, last axis (depletion, enrichment):
         (n_bins, 2) shared by all replicates, or (n_bins, n_rep, 2).
@@ -44,12 +44,14 @@ def implement_p_control_indiv_gRNA(T_gRNA_LFC, binn, p_cont):
         LFC = T_gRNA_LFC[col].astype(float).to_numpy()
         p_col = p_cont[:, j, :] if p_cont.ndim == 3 else p_cont    # (n_bins, 2)
 
+        # bin i holds binn[i] <= LFC < binn[i+1], the same rule np.histogram used to
+        # build the control histogram, so a gRNA gets the p of the bin it was counted in
+        i = np.searchsorted(binn, LFC, side='right') - 1
+        ok = np.isfinite(LFC) & (i >= 0)
         dep = np.full(len(LFC), np.nan)
         enr = np.full(len(LFC), np.nan)
-        for i in range(len(binn) - 1):
-            idx = (LFC > binn[i]) & (LFC <= binn[i + 1])
-            dep[idx] = p_col[i, 0]
-            enr[idx] = p_col[i, 1]
+        dep[ok] = p_col[i[ok], 0]
+        enr[ok] = p_col[i[ok], 1]
 
         out[f'lfc{suffix}']   = LFC
         out[f'p{suffix}']     = two_sided(dep, enr)
