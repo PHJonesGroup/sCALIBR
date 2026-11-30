@@ -136,17 +136,19 @@ def plot_pca(norm_dat, output_dir, name):
     markers = ["o", "s", "^", "D", "v", "P", "X"]
     cat_marker = {c: markers[i % len(markers)] for i, c in enumerate(cats)}
 
+    # each gene type has its own PCA, so its variance explained goes in the legend
+    cat_var = {}
     for cat in cats:
         sub = norm_dat[gt == cat]
         if len(sub) < 2:
             continue
-        coords_c, var_c = pca_of(sub)
+        coords_c, cat_var[cat] = pca_of(sub)
         axs[1].scatter(coords_c[:, 0], coords_c[:, 1],
                        color=sample_color, marker=cat_marker[cat],
                        s=40, zorder=3)
     axs[1].set_title("gRNAs within each gene type", fontsize=13)
-    axs[1].set_xlabel(f"PC1 ({var_c[0]:.1f}%)")
-    axs[1].set_ylabel(f"PC2 ({var_c[1]:.1f}%)")
+    axs[1].set_xlabel("PC1 (separate PCA per gene type)")
+    axs[1].set_ylabel("PC2 (separate PCA per gene type)")
 
     sample_leg = axs[1].legend(
         handles=[Line2D([], [], marker="o", linestyle="",
@@ -159,9 +161,10 @@ def plot_pca(norm_dat, output_dir, name):
 
     axs[1].legend(
         handles=[Line2D([], [], marker=cat_marker[c], linestyle="",
-                        color="#444441", label=c, markersize=7)
-                 for c in cats if (gt == c).sum() >= 2],
-        title="gene type", fontsize=8, frameon=True, edgecolor="black",
+                        color="#444441", markersize=7,
+                        label=f"{c} (PC1 {cat_var[c][0]:.0f}%, PC2 {cat_var[c][1]:.0f}%)")
+                 for c in cat_var],
+        title="gene type (variance explained)", fontsize=8, frameon=True, edgecolor="black",
         loc="best")                        # inside the panel: the sample legend can be long
     
     for ax in axs:
