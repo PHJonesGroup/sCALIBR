@@ -5,49 +5,72 @@ from matplotlib.lines import Line2D
 from sklearn.decomposition import PCA
 from .sample_group import sample_group
 
-def _label_points(ax, xy, labels, colors, min_sep_frac=0.12):
+def _label_points(ax, xy, labels, colors, n_iter=500):
     """
-    Annotate points; draw a headless leader only when the label is offset.
+    Label points without overlaps: labels start next to their point and are
+    pushed apart (from each other and from the points) in screen space; a
+    grey leader line joins any label that ended up away from its point.
     """
     xs, ys = xy[:, 0], xy[:, 1]
-    span = max(np.ptp(xs), np.ptp(ys)) or 1.0
-    close_thresh = span * min_sep_frac
-    cx, cy = xs.mean(), ys.mean()
+    padx = (np.ptp(xs) or 1.0) * 0.25
+    pady = (np.ptp(ys) or 1.0) * 0.25
+    ax.set_xlim(xs.min() - padx, xs.max() + padx)
+    ax.set_ylim(ys.min() - pady, ys.max() + pady)
 
-    label_xy = []
-    for i, ((x, y), lab, col) in enumerate(zip(xy, labels, colors)):
-        # is any other point within the crowding threshold?
-        d = np.hypot(xs - x, ys - y)
-        d[i] = np.inf
-        crowded = d.min() < close_thresh
+    fig = ax.figure
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    to_px, to_data = ax.transData, ax.transData.inverted()
+    box = ax.get_window_extent(renderer)
 
-        if crowded:
-            dx, dy = x - cx, y - cy
-            norm = np.hypot(dx, dy) or 1.0
-            ox, oy = dx / norm * span * 0.16, dy / norm * span * 0.16
-            ax.annotate(lab, xy=(x, y), xytext=(x + ox, y + oy),
-                        fontsize=8, color=col,
-                        ha="left" if ox >= 0 else "right",
-                        va="bottom" if oy >= 0 else "top",
-                        arrowprops=dict(arrowstyle="-", lw=0.5, color="grey",
-                                        shrinkA=0, shrinkB=3))
-            label_xy.append((x + ox, y + oy))
-        else:
-            ax.annotate(lab, xy=(x, y), fontsize=8, color=col,
-                        textcoords="offset points", xytext=(5, 4),
-                        ha="left", va="bottom")
-            label_xy.append((x, y))
+    texts = [ax.text(x, y, lab, fontsize=7, color=col, ha="center", va="center", zorder=4)
+             for (x, y), lab, col in zip(xy, labels, colors)]
+    size = np.array([[t.get_window_extent(renderer).width + 4,
+                      t.get_window_extent(renderer).height + 2] for t in texts])
+    pts = to_px.transform(xy)
+    pos = pts + np.column_stack([size[:, 0] / 2 + 4, size[:, 1] / 2 + 2])  # right of point
+    pt_r = 4                                                             # point radius, px
 
-    # expand limits so offset labels and their text stay inside the axes
-    allx = np.concatenate([xs, [p[0] for p in label_xy]])
-    ally = np.concatenate([ys, [p[1] for p in label_xy]])
-    padx = (np.ptp(allx) or 1.0) * 0.22
-    pady = (np.ptp(ally) or 1.0) * 0.18
-    ax.set_xlim(allx.min() - padx, allx.max() + padx)
-    ax.set_ylim(ally.min() - pady, ally.max() + pady)
+    for _ in range(n_iter):
+        moved = False
+        # label vs label: stack overlapping labels vertically (keeps crowded
+        # labels in a readable column next to their cluster)
+        for i in range(len(pos)):
+            for j in range(i + 1, len(pos)):
+                ox = (size[i, 0] + size[j, 0]) / 2 - abs(pos[i, 0] - pos[j, 0])
+                oy = (size[i, 1] + size[j, 1]) / 2 - abs(pos[i, 1] - pos[j, 1])
+                if ox > 0 and oy > 0:
+                    s = np.sign(pos[i, 1] - pos[j, 1]) or np.sign(pts[i, 1] - pts[j, 1]) or 1
+                    pos[i, 1] += s * (oy / 2 + 0.5)
+                    pos[j, 1] -= s * (oy / 2 + 0.5)
+                    moved = True
+        # label vs point: no label covers a point
+        for i in range(len(pos)):
+            for p in pts:
+                ox = size[i, 0] / 2 + pt_r - abs(pos[i, 0] - p[0])
+                oy = size[i, 1] / 2 + pt_r - abs(pos[i, 1] - p[1])
+                if ox > 0 and oy > 0:
+                    pos[i, 1] += (np.sign(pos[i, 1] - p[1]) or 1) * (oy + 0.5)
+                    moved = True
+        # keep labels inside the axes
+        pos[:, 0] = np.clip(pos[:, 0], box.x0 + size[:, 0] / 2, box.x1 - size[:, 0] / 2)
+        pos[:, 1] = np.clip(pos[:, 1], box.y0 + size[:, 1] / 2, box.y1 - size[:, 1] / 2)
+        if not moved:
+            break
+
+    for t, p, q, s, col in zip(texts, pos, pts, size, colors):
+        t.set_position(to_data.transform(p))
+        # leader line when the label is no longer next to its point
+        if np.hypot(*(p - q)) > np.hypot(*s) / 2 + 8:
+            # end the line at the label box edge, not its centre
+            d = q - p
+            f = min(s[0] / 2 / abs(d[0]) if d[0] else np.inf,
+                    s[1] / 2 / abs(d[1]) if d[1] else np.inf)
+            ax.plot(*to_data.transform([q, p + d * f]).T,
+                    color="grey", lw=0.4, zorder=2)
 
 
-def plot_pca(norm_dat, output_dir, name, log_transform=True):
+def plot_pca(norm_dat, output_dir, name):
     """Plot sample PCA side by side: all gRNAs, and within each gene_type.
 
     Samples are the observations and gRNAs the features, so each point is one
@@ -60,15 +83,13 @@ def plot_pca(norm_dat, output_dir, name, log_transform=True):
     Parameters
     ----------
     norm_dat : pandas.DataFrame
-        Three ID columns (sgRNA_name, gene, gene_type), then one value column
-        per sample: normalised counts, or per-replicate LFCs (with
-        log_transform=False).
+        Three ID columns (sgRNA_name, gene, gene_type), then one normalised
+        count column per sample. Counts are log2(x + 1) transformed before
+        PCA, so a few high-count gRNAs don't dominate the components.
     output_dir : str
         Directory where plot is saved.
-    log_transform : bool, optional
-        Apply log2(x + 1) before PCA (default True), so a few high-count gRNAs
-        don't dominate the components. Use False for LFCs, which are already
-        on a log scale.
+    name : str
+        Prefix of the output file, <name>_pca_qc.pdf.
 
     Returns
     -------
@@ -90,8 +111,7 @@ def plot_pca(norm_dat, output_dir, name, log_transform=True):
     def pca_of(sub):
         """PCA on a gRNA x sample block -> (coords, explained variance %)."""
         X = sub[count_cols].astype(float).to_numpy()
-        X = np.log2(X + 1) if log_transform else X
-        X = X.T                                   # samples as rows
+        X = np.log2(X + 1).T                      # samples as rows
         X = X - X.mean(axis=0, keepdims=True)     # centre each gRNA
         n_comp = min(2, X.shape[0], X.shape[1])
         p = PCA(n_components=n_comp)
@@ -106,7 +126,6 @@ def plot_pca(norm_dat, output_dir, name, log_transform=True):
     # ---- panel 1: all gRNAs ----
     coords, var = pca_of(norm_dat)
     axs[0].scatter(coords[:, 0], coords[:, 1], color=sample_color, s=40, zorder=3)
-    _label_points(axs[0], coords, count_cols, sample_color)
     axs[0].set_title("All gRNAs", fontsize=13)
     axs[0].set_xlabel(f"PC1 ({var[0]:.1f}%)")
     axs[0].set_ylabel(f"PC2 ({var[1]:.1f}%)")
@@ -128,16 +147,13 @@ def plot_pca(norm_dat, output_dir, name, log_transform=True):
     axs[1].set_title("gRNAs within each gene type", fontsize=13)
     axs[1].set_xlabel(f"PC1 ({var_c[0]:.1f}%)")
     axs[1].set_ylabel(f"PC2 ({var_c[1]:.1f}%)")
-    axs[1].legend(handles=[Line2D([], [], marker=cat_marker[c], linestyle="",
-                                  color="#444441", label=c, markersize=5)
-                           for c in cats if (gt == c).sum() >= 2],
-                  fontsize=9, frameon=True, edgecolor="black", title="gene type")
 
     sample_leg = axs[1].legend(
         handles=[Line2D([], [], marker="o", linestyle="",
                         color=group_color[g], label=g, markersize=7)
                  for g in uniq_groups],
         title="sample", fontsize=9, frameon=True, edgecolor="black",
+        ncol=int(np.ceil(len(uniq_groups) / 14)),
         loc="upper left", bbox_to_anchor=(1.02, 1.0))
     axs[1].add_artist(sample_leg)          # keep it when the second legend is added
 
@@ -145,8 +161,8 @@ def plot_pca(norm_dat, output_dir, name, log_transform=True):
         handles=[Line2D([], [], marker=cat_marker[c], linestyle="",
                         color="#444441", label=c, markersize=7)
                  for c in cats if (gt == c).sum() >= 2],
-        title="gene type", fontsize=9, frameon=True, edgecolor="black",
-        loc="lower left", bbox_to_anchor=(1.02, 0.0))
+        title="gene type", fontsize=8, frameon=True, edgecolor="black",
+        loc="best")                        # inside the panel: the sample legend can be long
     
     for ax in axs:
         ax.axhline(0, color="grey", linewidth=0.5, zorder=1)
@@ -154,5 +170,8 @@ def plot_pca(norm_dat, output_dir, name, log_transform=True):
         ax.spines[["top", "right"]].set_visible(False)
 
     plt.tight_layout()
-    plt.savefig(os.path.join(output_dir, f"{name}_pca_qc.pdf"), bbox_inches="tight")
+    # labels last: they are placed in screen space, so the layout must be final
+    _label_points(axs[0], coords, count_cols, sample_color)
+    plt.savefig(os.path.join(output_dir, f"{name}_pca_qc.pdf"), bbox_inches="tight",
+                bbox_extra_artists=[sample_leg])   # else the outside legend is cropped
     plt.close()
