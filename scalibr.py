@@ -149,7 +149,6 @@ def main():
               "\n".join(f"FLAG {r.sample}: {r.flags}" for r in flagged.itertuples()))
 
     log.section("Contrasts")
-    plot_pca.plot_pca(T_vert, output_dir, name="raw")
 
     # Normalise counts within a sample
     norm_dat = normalise_total.normalise_total(ssc, T_vert, output_dir)
@@ -215,11 +214,9 @@ def main():
         T_target, T_control, hist, bin_edges, st, en = separate_target_control.separate_target_control(
             step, norm_dat_filtered, target_type, control_type, baseline, cond1, name, c_outdir)
 
-        # PCA of the per-replicate LFCs (all gene types): one point per replicate
+        # per-replicate LFCs (all gene types), for replicate QC
         lfc_all = lfc_table.lfc_table(norm_dat_filtered, baseline, cond1)
         if lfc_all.shape[1] - 3 >= 2:
-            plot_pca.plot_pca(lfc_all, c_outdir, name="lfc", log_transform=False)
-
             # Replicate QC: control noise, controls vs targets, leave-one-out agreement
             qc_reps = qc_metrics.replicate_metrics(
                 lfc_all, target_type, control_type, positive_type, name, c_outdir)
