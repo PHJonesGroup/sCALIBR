@@ -105,7 +105,7 @@ def main():
     ssc     = 1 # small sample correction count
     MIN_NULL_SIZE = 200 # control values per null below which the gRNA p floor (2/(n+1) > 0.01) is warned about
 
-    # Record this run's settings in <output_dir>/run_log_<timestamp>.txt
+    # Record this run's settings; copied into each <output_dir>/<contrast>/run_log_<timestamp>.txt
     log = run_log.RunLog(output_dir, args.config, __version__)
     log.section("Settings")
     log.field("normalisation_method", norm_method)
@@ -134,27 +134,24 @@ def main():
     log.input_file(input_counts, T_vert)
     gene_names = T_vert.iloc[:, 1]  # second column (gene names)
 
-    # Number of gRNAs per gene/intergenic name: a property of the library, so done once
-    grna_per_gene = gene_names.value_counts()
-    plot_grna_distribution.plot_grna_distribution(grna_per_gene.tolist(), output_dir)
+    # Number of gRNAs per gene/intergenic name: a property of the library (whole file),
+    # plotted into each contrast's folder below
+    grna_per_gene = gene_names.value_counts().tolist()
     log.field("positive_control_type", positive_type or "none (QC separation metrics skipped)")
-    log.field("Per-contrast processing", "sample QC, normalisation, PCA and heatmap use only "
-              "the samples of each contrast (outputs in its subfolder)")
+    log.field("Per-contrast processing", "every output, including this log, is per contrast: "
+              "sample QC, normalisation, PCA and heatmap use only the contrast's samples")
     log.config_text()
 
-    log.section("Contrasts")
-
-    # control summary is rebuilt each run (rows are appended per contrast below)
-    summary_path = os.path.join(output_dir, "control_stats_by_contrast.txt")
-    with open(summary_path, "w") as fh:
-        fh.write("contrast\tbaseline\ttreatment\tcontrol_type\tnorm_method\t"
-                 "n_control_gRNA\tmean\tsd\n")
-
-    # loops over contrasts
+    # loops over contrasts: each is a self-contained analysis in its own folder
     for contrast in config["contrasts"]:
         name     = contrast["name"]
         baseline = contrast["baseline"]
         cond1    = contrast["treatment"]
+
+        c_outdir = output_dir / name
+        c_outdir.mkdir(parents=True, exist_ok=True)
+        log.open_contrast(c_outdir, name)    # <c_outdir>/run_log_<timestamp>.txt
+        plot_grna_distribution.plot_grna_distribution(grna_per_gene, c_outdir)
 
         if len(baseline) != len(cond1) and len(baseline) != 1:
             log.stop(f"Contrast {name}: baseline must have one sample per treatment "
@@ -162,9 +159,6 @@ def main():
         if len(baseline) == 1 and len(cond1) > 1:
             log.write(f"{name}: one baseline ({baseline[0]}) shared by {len(cond1)} treatment "
                       f"replicates; their correlation is taken into account (Brown's method)")
-
-        c_outdir = output_dir / name
-        c_outdir.mkdir(parents=True, exist_ok=True)
 
         # this contrast's samples only (file order, each once): QC, normalisation,
         # PCA and heatmap see no other sample
@@ -252,7 +246,9 @@ def main():
         mean_str = ",".join(f"{v:.6f}" for v in me_sd_2d[:, 0])
         sd_str   = ",".join(f"{v:.6f}" for v in me_sd_2d[:, 1])
 
-        with open(summary_path, "a") as fh:
+        with open(c_outdir / f"control_stats_{name}.txt", "w") as fh:
+            fh.write("contrast\tbaseline\ttreatment\tcontrol_type\tnorm_method\t"
+                     "n_control_gRNA\tmean\tsd\n")
             fh.write(f"{name}\t{','.join(baseline)}\t{','.join(cond1)}\t"
                     f"{control_label}\t{norm_method}\t{len(T_control)}\t"
                     f"{mean_str}\t{sd_str}\n")
@@ -302,6 +298,7 @@ def main():
 
         T_gRNA.to_csv(os.path.join(c_outdir, f"volcano_{name}_grna.csv"), index=False)
         T_gene.to_csv(os.path.join(c_outdir, f"volcano_{name}_gene.csv"), index=False)
+        log.close_contrast()
 
     log.finish()
 

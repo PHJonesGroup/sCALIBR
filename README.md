@@ -118,8 +118,9 @@ For the pipeline to run correctly, the input count file must follow this exact c
 - Column order must be preserved exactly as shown — `sgRNA_name`, `gene`, `gene_type`, followed by all baseline/condition count columns.
 
 ### Outputs
-Every file below is written to the contrast's subfolder, except `gene_distribution_gRNA.png`,
-`control_stats_by_contrast.txt` and `run_log_*.txt`, which are written once to `output_dir`.
+Every file below is written to the contrast's subfolder (`output_dir/<contrast name>/`), so
+each contrast folder is a complete, self-contained result. A `run_log_*.txt` appears directly in
+`output_dir` only if the run stopped before the first contrast started (e.g. a config error).
 
 | File Name                                             | Description                                                                                                                       |
 |-------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------|
@@ -138,7 +139,8 @@ Every file below is written to the contrast's subfolder, except `gene_distributi
 | `qc_sample_metrics.csv`                               | Per sample: total reads, reads per gRNA, zero-count fraction, Gini index, and flags against similar samples                       | 
 | `qc_replicate_metrics_{contrast_name}.csv` / `.pdf`   | Per replicate: control median and SD, control SD vs other replicates and vs targets, leave-one-out Spearman (targets, controls), SSMD/AUROC of positive controls, and flags | 
 | `low_count_gRNAs_{contrast_name}.csv`                 | gRNAs removed by `min_baseline_count`, with their normalised counts (only if any were removed)                                   | 
-| `run_log_{YYYYmmdd_HHMMSS}.txt`                       | One per run: settings, config as written, input checksum, code version, per-contrast histogram range, and whether the run completed | 
+| `run_log_{YYYYmmdd_HHMMSS}.txt`                       | One per run and contrast: settings, config as written, input checksum, code version, the contrast's QC flags and histogram range, and whether it completed |
+| `control_stats_{contrast_name}.txt`                   | Control-null mean and SD (one per replicate in sample mode) and number of control gRNAs                                          | 
 | `target_{contrast_name}_gRNA.csv`                     | LFC, Z-corrected LFC, q-value, condition table for target genes                                                                   | 
 | `volcano_gRNA_{contrast_name}.png`                    | Volcano plot on gRNA and gene level                                                                                               | 
 | `volcano_plot_interactive_{contrast_name}.html`       | Interactive volcano plot on gRNA and gene  CSV                                                                                    | 

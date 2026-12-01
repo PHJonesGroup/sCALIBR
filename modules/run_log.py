@@ -14,12 +14,15 @@ PACKAGES = ["numpy", "pandas", "scipy", "matplotlib", "seaborn", "plotly", "scik
 
 class RunLog:
     """
-    Plain-text record of one pipeline run, saved as
-    <output_dir>/run_log_<YYYYmmdd_HHMMSS>.txt (one file per run, never appended to).
+    Plain-text record of one pipeline run, one file per contrast, saved as
+    <contrast_dir>/run_log_<YYYYmmdd_HHMMSS>.txt (never appended to).
 
-    The log is closed automatically when Python exits: COMPLETED if ``finish()``
-    was called, FAILED with the traceback or ``stop()`` message if an error
-    stopped the run, INCOMPLETE otherwise (e.g. a bare ``sys.exit``).
+    Lines written before the first ``open_contrast()`` (settings, input, config)
+    are the shared header, copied to the top of every contrast's log. Each
+    contrast's log is closed COMPLETED by ``close_contrast()``. At Python exit, a
+    contrast still open is closed FAILED (traceback or ``stop()`` message) or
+    INCOMPLETE (e.g. a bare ``sys.exit``); if the run stopped before any contrast
+    was opened, the header and status go to <output_dir>/run_log_<...>.txt instead.
 
     Parameters
     ----------
@@ -33,7 +36,12 @@ class RunLog:
 
     def __init__(self, output_dir, config_path, scalibr_version):
         self.start = datetime.now()
-        self.path = Path(output_dir) / f"run_log_{self.start:%Y%m%d_%H%M%S}.txt"
+        self.output_dir = Path(output_dir)
+        self.file_name = f"run_log_{self.start:%Y%m%d_%H%M%S}.txt"
+        self.path = None                 # set while a contrast's log is open
+        self._header = []                # lines before the first contrast
+        self._any_contrast = False
+        self._contrast_start = None
         self.config_path = Path(config_path)
         self._finished = False
         self._error = None
@@ -62,8 +70,28 @@ class RunLog:
         atexit.register(self._close)
 
     def write(self, text=""):
+        if self.path is None:            # shared header, copied into each contrast's log
+            self._header.append(f"{text}\n")
+            return
         with open(self.path, "a") as fh:
             fh.write(f"{text}\n")
+
+    def open_contrast(self, contrast_dir, name):
+        """Start <contrast_dir>/run_log_<...>.txt with the shared header."""
+        if self.path is not None:
+            self.close_contrast()
+        self.path = Path(contrast_dir) / self.file_name
+        self._any_contrast = True
+        self._contrast_start = datetime.now()
+        with open(self.path, "w") as fh:
+            fh.writelines(self._header)
+        self.section(f"Contrast {name}")
+
+    def close_contrast(self):
+        """Mark the open contrast's log COMPLETED."""
+        if self.path is not None:
+            self._write_status("COMPLETED", self._contrast_start)
+            self.path = None
 
     def section(self, title):
         self.write()
@@ -97,18 +125,34 @@ class RunLog:
         sys.exit(message)
 
     def _close(self):
-        end = datetime.now()
+        """At exit: close an open contrast's log, or write a top-level log if the
+        run stopped before any contrast started."""
+        if self._finished and self.path is None:
+            return                       # every contrast's log already closed
+        if self.path is None:
+            if self._any_contrast:       # stopped between contrasts
+                return
+            self.path = self.output_dir / self.file_name
+            with open(self.path, "w") as fh:
+                fh.writelines(self._header)
+            start = self.start
+        else:
+            start = self._contrast_start
         if self._finished:
             status = "COMPLETED"
         elif self._error:
             status = "FAILED"
         else:
             status = "INCOMPLETE (stopped before the end)"
+        self._write_status(status, start)
+
+    def _write_status(self, status, start):
+        end = datetime.now()
         self.section("Finished")
         self.field("Ended", f"{end:%Y-%m-%d %H:%M:%S}")
-        self.field("Duration", str(end - self.start).split(".")[0])
+        self.field("Duration", str(end - start).split(".")[0])
         self.field("Status", status)
-        if self._error:
+        if status != "COMPLETED" and self._error:
             self.write(self._error.rstrip())
 
 
