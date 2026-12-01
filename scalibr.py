@@ -132,36 +132,17 @@ def main():
     T_vert = pd.read_csv(input_counts)
     check_counts(T_vert, config["contrasts"], input_counts)
     log.input_file(input_counts, T_vert)
-
-    # keep only samples used in a contrast, so excluded samples (e.g. a failed
-    # replicate) don't enter normalisation, sample QC, PCA or the heatmap
-    used = {s for c in config["contrasts"] for s in c["baseline"] + c["treatment"]}
-    dropped = [c for c in T_vert.columns[3:] if c not in used]
-    T_vert = T_vert[[c for c in T_vert.columns if c in used or c in T_vert.columns[:3]]]
-    log.field("Samples not in any contrast (excluded)", ", ".join(dropped) or "none")
     gene_names = T_vert.iloc[:, 1]  # second column (gene names)
 
-    # Number of gRNAs per gene/intergenic name, counted over the whole file
+    # Number of gRNAs per gene/intergenic name: a property of the library, so done once
     grna_per_gene = gene_names.value_counts()
     plot_grna_distribution.plot_grna_distribution(grna_per_gene.tolist(), output_dir)
     log.field("positive_control_type", positive_type or "none (QC separation metrics skipped)")
+    log.field("Per-contrast processing", "sample QC, normalisation, PCA and heatmap use only "
+              "the samples of each contrast (outputs in its subfolder)")
     log.config_text()
 
-    # Count-level QC per sample: depth, zero-count gRNAs, Gini index
-    baselines = {s for c in config["contrasts"] for s in c["baseline"]}
-    qc_samples = qc_metrics.sample_metrics(T_vert, baselines, output_dir)
-    log.section("Sample QC (qc_sample_metrics.csv)")
-    flagged = qc_samples[qc_samples["flags"] != ""]
-    log.write("all samples pass" if flagged.empty else
-              "\n".join(f"FLAG {r.sample}: {r.flags}" for r in flagged.itertuples()))
-
     log.section("Contrasts")
-
-    # Normalise counts within a sample
-    norm_dat = normalise_total.normalise_total(ssc, T_vert, output_dir)
-    norm_dat.to_csv(os.path.join(output_dir, 'normalised_counts.csv'), index=False)
-    plot_pca.plot_pca(norm_dat, output_dir, name="normalised" )
-    plot_heatmap.plot_heatmap(norm_dat, output_dir)
 
     # control summary is rebuilt each run (rows are appended per contrast below)
     summary_path = os.path.join(output_dir, "control_stats_by_contrast.txt")
@@ -185,13 +166,23 @@ def main():
         c_outdir = output_dir / name
         c_outdir.mkdir(parents=True, exist_ok=True)
 
-        # filter dataframe for count
-        wanted_prefixes = baseline + cond1          # e.g. ['T0_F','T0_M','T1_F+','T1_M+']
-        keep = list(norm_dat.columns[:3]) + [
-            c for c in norm_dat.columns[3:]
-            if any(c == p for p in wanted_prefixes)
-        ]
-        norm_dat_filtered = norm_dat[keep]
+        # this contrast's samples only (file order, each once): QC, normalisation,
+        # PCA and heatmap see no other sample
+        samples = set(baseline + cond1)
+        raw = T_vert[list(T_vert.columns[:3]) +
+                     [c for c in T_vert.columns[3:] if c in samples]]
+
+        # Count-level QC per sample: depth, zero-count gRNAs, Gini index
+        qc_samples = qc_metrics.sample_metrics(raw, set(baseline), c_outdir)
+        flagged = qc_samples[qc_samples["flags"] != ""]
+        for r in flagged.itertuples():
+            log.write(f"{name}: sample QC FLAG {r.sample}: {r.flags}")
+
+        # Normalise counts to the mean library size of this contrast's samples
+        norm_dat = normalise_total.normalise_total(ssc, raw, c_outdir)
+        norm_dat.to_csv(c_outdir / 'normalised_counts.csv', index=False)
+        plot_heatmap.plot_heatmap(norm_dat, c_outdir)
+        norm_dat_filtered = norm_dat
 
         # optional: drop gRNAs with too few normalised reads in any baseline sample
         if min_baseline_count:
