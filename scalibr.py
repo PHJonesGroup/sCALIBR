@@ -132,6 +132,13 @@ def main():
     T_vert = pd.read_csv(input_counts)
     check_counts(T_vert, config["contrasts"], input_counts)
     log.input_file(input_counts, T_vert)
+
+    # keep only samples used in a contrast, so excluded samples (e.g. a failed
+    # replicate) don't enter normalisation, sample QC, PCA or the heatmap
+    used = {s for c in config["contrasts"] for s in c["baseline"] + c["treatment"]}
+    dropped = [c for c in T_vert.columns[3:] if c not in used]
+    T_vert = T_vert[[c for c in T_vert.columns if c in used or c in T_vert.columns[:3]]]
+    log.field("Samples not in any contrast (excluded)", ", ".join(dropped) or "none")
     gene_names = T_vert.iloc[:, 1]  # second column (gene names)
 
     # Number of gRNAs per gene/intergenic name, counted over the whole file

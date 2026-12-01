@@ -64,8 +64,11 @@ To run on your own data:
 
 #### Contrasts
 
-`contrasts` defines one or more comparisons to run. The normalisation steps run
-once over all samples; each contrast is then scored and plotted independently,
+`contrasts` defines one or more comparisons to run. Samples in the count file that
+no contrast uses are dropped at the start (listed in the run log), so they do not
+enter normalisation, sample QC, the PCA or the heatmap; to exclude a failed
+replicate, just leave it out of every contrast. The normalisation steps run
+once over the remaining samples; each contrast is then scored and plotted independently,
 with results written to a subfolder named after its `name`.
 
 Each contrast has three fields:
