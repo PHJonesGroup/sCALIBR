@@ -1,23 +1,18 @@
 # -------------------- Parameters --------------------
-
-input_counts    : "data/crispr_raw_counts.csv"
+input_counts    : "data/crispr_counts.csv"
 output_dir      : "output/"
-keep_counts     : [1, 4]                        #number of gRNAs expected per genes
-significance_threshold : 0.05                                # hit threshold: raw p for gRNAs, BH q (Fisher) for genes
+normalisation_method   : 'sample'                 # 'sample' (one control null per replicate) or 'pooled'
+significance_threshold : 0.05                     # hit threshold on BH q, for gRNAs and genes
 
-# Patterns for filtering 
-target_type     : 'GOI'    
+target_type     : 'GOI'
 control_type    : 'Zero-expressed gene'
 contrasts:
-  - name: T1_vs_T0                              # two replicates contrast
-    baseline: [T0_F, T0_M]
-    cond1:    [T1_F, T1_M]
-  - name: T1_vs_T0_F_only                       # one replicate contrast
-    baseline: [T0_F]
-    cond1:    [T1_F]
+  - name: T1_vs_T0                                # two replicates
+    baseline:  [T0_F, T0_M]
+    treatment: [T1_F, T1_M]
+  - name: T1_vs_T0_F_only                         # one replicate
+    baseline:  [T0_F]
+    treatment: [T1_F]
 
-# Plotting parameters
-st              : -10                           # x axis start
-en              : 10                            # x axis end
-step            : 0.05                          # bin steps
-thr_lfchz       : 1.7                           # LCF threshold
+step            : 0.05                            # histogram bin size
+thr_lfchz       : 1.7                             # LFC threshold drawn on volcano plots
