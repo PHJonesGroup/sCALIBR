@@ -16,11 +16,11 @@ authors:
 license: MIT
 repository-code: "https://github.com/PHJonesGroup/sCALIBR/"
 url: "https://github.com/PHJonesGroup/sCALIBR/"
-version: "1.0.0"
+version: "2.0.0"
 identifiers:
   - type: doi
     value: 10.5281/zenodo.22641744
-date-released: "2026-09-07"
+date-released: "2026-12-10"
 keywords:
   - CRISPR
   - bioinformatics
